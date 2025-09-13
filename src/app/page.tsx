@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { toast } from "sonner";
+import { idbLoadMessages, idbSaveMessages } from "@/lib/idb";
 
 type McqActivity = {
   type: "mcq";
@@ -30,19 +31,31 @@ export default function Home() {
 
   // localStorage persistence
   useEffect(() => {
-    const saved = typeof window !== "undefined" ? window.localStorage.getItem("chatState") : null;
-    if (saved) {
+    (async () => {
+      // Load from IndexedDB first; fall back to localStorage once
       try {
-        const parsed = JSON.parse(saved);
-        setMessages(parsed.messages ?? []);
+        const idb = await idbLoadMessages();
+        if (idb && idb.length > 0) {
+          setMessages(idb);
+          return;
+        }
       } catch {}
-    }
+      const saved = typeof window !== "undefined" ? window.localStorage.getItem("chatState") : null;
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          setMessages(parsed.messages ?? []);
+        } catch {}
+      }
+    })();
   }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const payload = { messages };
     window.localStorage.setItem("chatState", JSON.stringify(payload));
+    // Persist to IndexedDB
+    try { void idbSaveMessages(messages as any); } catch {}
   }, [messages]);
 
   useEffect(() => {
@@ -59,7 +72,7 @@ export default function Home() {
       const res = await fetch("/api/study", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input: content }),
+        body: JSON.stringify({ input: content, history: messages.slice(-10) }),
       });
       if (!res.ok) throw new Error("Request failed");
       const data = await res.json();

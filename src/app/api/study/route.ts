@@ -39,34 +39,102 @@ DO NOT GIVE ANSWERS OR DO HOMEWORK FOR THE USER. If the user asks a math or logi
 type StudyRequest = {
 	input: string;
 	profile?: { gradeLevel?: string; goals?: string };
+	history?: Array<{ role: "user" | "assistant"; content: string }>;
 };
 
-// For now, mocked teacher message and one MCQ activity
+// If OPENROUTER_API_KEY is provided, call OpenRouter; otherwise, return a mock
 export async function POST(req: NextRequest) {
 	const body = (await req.json()) as StudyRequest;
-	const { input, profile } = body;
+	const { input, history } = body;
 
-	const teacherMessage = `Let's get started. Before we dive in, what grade level are you at and what's your goal for this topic? If you'd rather skip, I'll aim explanations around 10th grade. Now, based on your input, let's warm up with a quick check-in.`;
+	const apiKey = process.env.OPENROUTER_API_KEY as string | undefined;
+	if (!apiKey) {
+		const teacherMessage = `Let's get started. Before we dive in, what grade level are you at and what's your goal for this topic? If you'd rather skip, I'll aim explanations around 10th grade. Now, based on your input, let's warm up with a quick check-in.`;
+		const activity = {
+			type: "mcq",
+			question: "Which of the following best captures the main idea of your study prompt?",
+			options: [
+				"Definition-focused",
+				"Process/steps-focused",
+				"Comparison-focused",
+				"Application/problem-solving-focused",
+			],
+			answerIndex: 3,
+			explanation:
+				"Good learners identify whether they're being asked to apply knowledge, compare ideas, define terms, or explain steps. That shapes how you study and answer.",
+		};
+		return new Response(
+			JSON.stringify({ system: SYSTEM_PROMPT, message: teacherMessage, activities: [activity] }),
+			{ headers: { "Content-Type": "application/json" } }
+		);
+	}
 
-	// A mock MCQ derived from input theme
-	const activity = {
-		type: "mcq",
-		question: "Which of the following best captures the main idea of your study prompt?",
-		options: [
-			"Definition-focused",
-			"Process/steps-focused",
-			"Comparison-focused",
-			"Application/problem-solving-focused",
-		],
-		answerIndex: 3,
-		explanation:
-			"Good learners identify whether they're being asked to apply knowledge, compare ideas, define terms, or explain steps. That shapes how you study and answer.",
-	};
+	const siteUrl = process.env.OPENROUTER_SITE_URL || "http://localhost:3000";
+	const siteName = process.env.OPENROUTER_SITE_NAME || "Learning App";
 
-	return new Response(
-		JSON.stringify({ system: SYSTEM_PROMPT, message: teacherMessage, activities: [activity] }),
-		{ headers: { "Content-Type": "application/json" } }
-	);
+	const OUTPUT_FORMAT_GUIDE = `\n\nYou MUST return ONLY valid JSON with this shape, no code fences:\n{\n  "message": string,\n  "activities": [\n    {\n      "type": "mcq",\n      "question": string,\n      "options": string[],\n      "answerIndex": number,\n      "explanation": string\n    }\n  ]\n}\n- Always ask one short question at a time.\n- Keep message brief and conversational.\n- If unsure of user's level/goals, ask lightly first.\n- Include at most one MCQ at a time.`;
+
+	const messages = [
+		{ role: "system", content: SYSTEM_PROMPT + OUTPUT_FORMAT_GUIDE },
+		...((history || []).slice(-10).map((m) => ({ role: m.role, content: m.content }))),
+		{ role: "user", content: String(input || "") },
+	];
+
+	try {
+		const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${apiKey}`,
+				"HTTP-Referer": siteUrl,
+				"X-Title": siteName,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				model: "openrouter/sonoma-sky-alpha",
+				messages,
+				temperature: 0.7,
+			}),
+		});
+
+		if (!resp.ok) {
+			const text = await resp.text();
+			return new Response(JSON.stringify({ error: text }), { status: 500, headers: { "Content-Type": "application/json" } });
+		}
+
+		const data = await resp.json();
+		const content: string = data?.choices?.[0]?.message?.content ?? "";
+
+		const parsed = parseJsonLoose(content);
+		const message = typeof parsed?.message === "string" && parsed.message.trim() ? parsed.message : "Let's begin. What level are you at, and what's your goal here?";
+		const activities = Array.isArray(parsed?.activities) ? parsed.activities : [];
+
+		return new Response(
+			JSON.stringify({ system: SYSTEM_PROMPT, message, activities }),
+			{ headers: { "Content-Type": "application/json" } }
+		);
+	} catch (err: any) {
+		return new Response(
+			JSON.stringify({ error: "OpenRouter request failed", detail: String(err?.message || err) }),
+			{ status: 500, headers: { "Content-Type": "application/json" } }
+		);
+	}
+}
+
+function parseJsonLoose(text: string): any {
+	try {
+		return JSON.parse(text);
+	} catch {}
+	const fenceMatch = /```json\s*([\s\S]*?)```/i.exec(text);
+	if (fenceMatch) {
+		try { return JSON.parse(fenceMatch[1]); } catch {}
+	}
+	const first = text.indexOf("{");
+	const last = text.lastIndexOf("}");
+	if (first !== -1 && last !== -1 && last > first) {
+		const slice = text.slice(first, last + 1);
+		try { return JSON.parse(slice); } catch {}
+	}
+	return null;
 }
 
 
