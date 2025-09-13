@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { toast } from "sonner";
-import { idbLoadMessages, idbSaveMessages } from "@/lib/idb";
+import { idbLoadMessages, idbSaveMessages, idbListSessions, idbCreateSession, idbUpdateSession } from "@/lib/idb";
+import Link from "next/link";
 
 type McqActivity = {
   type: "mcq";
@@ -28,13 +29,31 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mcqSelections, setMcqSelections] = useState<Record<string, { selected: string; result: "" | "correct" | "incorrect" }>>({});
   const endRef = useRef<HTMLDivElement | null>(null);
+  const [sessionId, setSessionId] = useState<string>("");
+  const [sessions, setSessions] = useState<Array<{ id: string; title: string; createdAt: number; updatedAt: number }>>([]);
 
   // localStorage persistence
   useEffect(() => {
     (async () => {
+      // Load sessions list
+      try {
+        let listSessions = await idbListSessions();
+        setSessions(listSessions);
+        let sid = listSessions?.[0]?.id || "";
+        const stored = typeof window !== "undefined" ? localStorage.getItem("activeSessionId") : null;
+        if (stored) sid = stored;
+        if (!sid) {
+          const s = await idbCreateSession("New Chat");
+          sid = s.id;
+          listSessions = await idbListSessions();
+          setSessions(listSessions);
+        }
+        setSessionId(sid);
+      } catch {}
+
       // Load from IndexedDB first; fall back to localStorage once
       try {
-        const idb = await idbLoadMessages();
+        const idb = await idbLoadMessages((await idbListSessions())?.[0]?.id);
         if (idb && idb.length > 0) {
           setMessages(idb);
           return;
@@ -55,8 +74,15 @@ export default function Home() {
     const payload = { messages };
     window.localStorage.setItem("chatState", JSON.stringify(payload));
     // Persist to IndexedDB
-    try { void idbSaveMessages(messages as any); } catch {}
-  }, [messages]);
+    try {
+      if (sessionId) {
+        void idbSaveMessages(sessionId, messages as any);
+        if (messages.length > 0) {
+          void idbUpdateSession(sessionId, { updatedAt: Date.now(), title: deriveTitle(messages) });
+        }
+      }
+    } catch {}
+  }, [messages, sessionId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -89,10 +115,53 @@ export default function Home() {
     }
   }
 
+  async function requestManyMcqs() {
+    try {
+      const res = await fetch("/api/study", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: "Generate multiple MCQs for our topic.", history: messages.slice(-10), mcqCount: 20 }),
+      });
+      if (!res.ok) throw new Error("Request failed");
+      const data = await res.json();
+      const assistantMsg: ChatMessage = {
+        id: `${Date.now()}-a`,
+        role: "assistant",
+        content: data?.message ?? "",
+        activities: data?.activities ?? [],
+      };
+      setMessages((m) => [...m, assistantMsg]);
+      toast.success("Generated MCQs");
+    } catch (e) {
+      toast.error("Failed to generate MCQs");
+    }
+  }
+
   return (
     <div className="min-h-screen w-full p-6 md:p-10">
-      <div className="mx-auto max-w-3xl">
-        <h1 className="text-2xl font-semibold mb-4">Study Assistant</h1>
+      <div className="mx-auto max-w-5xl grid grid-cols-1 md:grid-cols-[240px_1fr] gap-4">
+        <div className="md:col-span-2">
+          <div className="flex items-center justify-between mb-4">
+            <h1 className="text-2xl font-semibold">Study Assistant</h1>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={async () => {
+                  const s = await idbCreateSession("New Chat");
+                  setSessionId(s.id);
+                  setMessages([]);
+                  setMcqSelections({});
+                  const list = await idbListSessions();
+                  setSessions(list);
+                  localStorage.setItem("activeSessionId", s.id);
+                }}
+              >
+                New chat
+              </Button>
+              <Link href="/chats" className="text-sm underline">Past chats</Link>
+            </div>
+          </div>
+          
 
         <div className="h-[70vh] w-full overflow-y-auto border rounded-lg p-4 space-y-4 bg-background">
           {messages.length === 0 && (
@@ -128,7 +197,9 @@ export default function Home() {
             placeholder="Ask a question or paste study material..."
           />
           <Button type="submit">Send</Button>
+          <Button type="button" variant="secondary" onClick={requestManyMcqs}>20 MCQs</Button>
         </form>
+        </div>
       </div>
       {
         // Activities section: render latest assistant MCQs below the chat
@@ -202,7 +273,7 @@ function ActivitiesPanel({
                       [key]: { selected: String(chosen), result: isCorrect ? "correct" : "incorrect" },
                     }));
                     if (isCorrect) toast.success("Nice! That's correct.");
-                    else toast.message("Good try. Want a hint or see the explanation?");
+                    else toast.error("Not quite. Want a hint or see the explanation?");
                   }}
                 >
                   Check answer
@@ -213,10 +284,23 @@ function ActivitiesPanel({
                   </Button>
                 )}
               </div>
+              {res === "correct" && (
+                <div className="text-sm font-medium text-green-600">Nice! That's correct.</div>
+              )}
+              {res === "incorrect" && (
+                <div className="text-sm font-medium text-red-600">Not quite. Try again or view the explanation.</div>
+              )}
             </div>
           );
         })}
       </div>
     </div>
   );
+}
+
+function deriveTitle(messages: { role: string; content: string }[]): string {
+  const firstUser = messages.find((m) => m.role === "user");
+  if (!firstUser || !firstUser.content) return "New Chat";
+  const text = firstUser.content.trim().replace(/\s+/g, " ");
+  return text.length > 48 ? text.slice(0, 45) + "…" : text;
 }

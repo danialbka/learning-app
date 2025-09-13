@@ -39,32 +39,28 @@ DO NOT GIVE ANSWERS OR DO HOMEWORK FOR THE USER. If the user asks a math or logi
 type StudyRequest = {
 	input: string;
 	profile?: { gradeLevel?: string; goals?: string };
+	mcqCount?: number;
 	history?: Array<{ role: "user" | "assistant"; content: string }>;
 };
 
 // If OPENROUTER_API_KEY is provided, call OpenRouter; otherwise, return a mock
 export async function POST(req: NextRequest) {
 	const body = (await req.json()) as StudyRequest;
-	const { input, history } = body;
+	const { input, history, mcqCount } = body;
+	const n = Math.max(20, Math.min(100, Number(mcqCount) || 20));
 
 	const apiKey = process.env.OPENROUTER_API_KEY as string | undefined;
 	if (!apiKey) {
 		const teacherMessage = `Let's get started. Before we dive in, what grade level are you at and what's your goal for this topic? If you'd rather skip, I'll aim explanations around 10th grade. Now, based on your input, let's warm up with a quick check-in.`;
-		const activity = {
-			type: "mcq",
-			question: "Which of the following best captures the main idea of your study prompt?",
-			options: [
-				"Definition-focused",
-				"Process/steps-focused",
-				"Comparison-focused",
-				"Application/problem-solving-focused",
-			],
-			answerIndex: 3,
-			explanation:
-				"Good learners identify whether they're being asked to apply knowledge, compare ideas, define terms, or explain steps. That shapes how you study and answer.",
-		};
+		const activities = Array.from({ length: n }, (_v, i) => ({
+			type: "mcq" as const,
+			question: `Mock MCQ #${i + 1}: Based on your topic, what best applies?`,
+			options: ["Definition", "Process", "Comparison", "Application"],
+			answerIndex: (i % 4),
+			explanation: "Identify the question type to choose a strategy (define, steps, compare, apply).",
+		}));
 		return new Response(
-			JSON.stringify({ system: SYSTEM_PROMPT, message: teacherMessage, activities: [activity] }),
+			JSON.stringify({ system: SYSTEM_PROMPT, message: teacherMessage, activities }),
 			{ headers: { "Content-Type": "application/json" } }
 		);
 	}
@@ -72,12 +68,12 @@ export async function POST(req: NextRequest) {
 	const siteUrl = process.env.OPENROUTER_SITE_URL || "http://localhost:3000";
 	const siteName = process.env.OPENROUTER_SITE_NAME || "Learning App";
 
-	const OUTPUT_FORMAT_GUIDE = `\n\nYou MUST return ONLY valid JSON with this shape, no code fences:\n{\n  "message": string,\n  "activities": [\n    {\n      "type": "mcq",\n      "question": string,\n      "options": string[],\n      "answerIndex": number,\n      "explanation": string\n    }\n  ]\n}\n- Always ask one short question at a time.\n- Keep message brief and conversational.\n- If unsure of user's level/goals, ask lightly first.\n- Include at most one MCQ at a time.`;
+	const OUTPUT_FORMAT_GUIDE = `\n\nYou MUST return ONLY valid JSON with this shape, no code fences:\n{\n  "message": string,\n  "activities": [\n    {\n      "type": "mcq",\n      "question": string,\n      "options": string[],\n      "answerIndex": number,\n      "explanation": string\n    }\n  ]\n}\n- Keep message brief and conversational.\n- If unsure of user's level/goals, ask lightly first.\n- IMPORTANT: Return exactly ${n} MCQs in the activities array. Do not include extra commentary.`;
 
 	const messages = [
 		{ role: "system", content: SYSTEM_PROMPT + OUTPUT_FORMAT_GUIDE },
 		...((history || []).slice(-10).map((m) => ({ role: m.role, content: m.content }))),
-		{ role: "user", content: String(input || "") },
+		{ role: "user", content: `${String(input || "")}\n\nRequest: Create a set of ${n} high-quality multiple-choice questions tailored to the user's level and goals from the conversation. Include correct answerIndex and a brief explanation for each.` },
 	];
 
 	try {
