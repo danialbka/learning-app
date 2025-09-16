@@ -101,22 +101,30 @@ export async function POST(req: NextRequest) {
 		const content: string = data?.choices?.[0]?.message?.content ?? "";
 
 		const parsed = parseJsonLoose(content);
-		const message = typeof parsed?.message === "string" && parsed.message.trim() ? parsed.message : "Let's begin. What level are you at, and what's your goal here?";
-		const activities = Array.isArray(parsed?.activities) ? parsed.activities : [];
+		const parsedRecord =
+			parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
+		const message =
+			typeof parsedRecord?.message === "string" && parsedRecord.message.trim()
+				? parsedRecord.message
+				: "Let's begin. What level are you at, and what's your goal here?";
+		const activities = Array.isArray(parsedRecord?.activities)
+			? (parsedRecord.activities as Array<Record<string, unknown>>)
+			: [];
 
 		return new Response(
 			JSON.stringify({ system: SYSTEM_PROMPT, message, activities }),
 			{ headers: { "Content-Type": "application/json" } }
 		);
-	} catch (err: any) {
+	} catch (err: unknown) {
+		const message = err instanceof Error ? err.message : String(err);
 		return new Response(
-			JSON.stringify({ error: "OpenRouter request failed", detail: String(err?.message || err) }),
+			JSON.stringify({ error: "OpenRouter request failed", detail: message }),
 			{ status: 500, headers: { "Content-Type": "application/json" } }
 		);
 	}
 }
 
-function parseJsonLoose(text: string): any {
+function parseJsonLoose(text: string): unknown {
 	try {
 		return JSON.parse(text);
 	} catch {}

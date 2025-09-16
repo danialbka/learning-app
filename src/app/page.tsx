@@ -7,7 +7,9 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { toast } from "sonner";
 import { idbLoadMessages, idbSaveMessages, idbListSessions, idbCreateSession, idbUpdateSession } from "@/lib/idb";
+import type { IDBMessage } from "@/lib/idb";
 import Link from "next/link";
+import { ActiveRecallSection } from "@/components/active-recall";
 
 type McqActivity = {
   type: "mcq";
@@ -17,36 +19,35 @@ type McqActivity = {
   explanation: string;
 };
 
-type ChatMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
+type ChatMessage = Omit<IDBMessage, "activities"> & {
   activities?: McqActivity[];
+};
+
+type AutoMaterialPayload = {
+  text: string;
+  trigger: number;
 };
 
 export default function Home() {
   const [input, setInput] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [autoMaterial, setAutoMaterial] = useState<AutoMaterialPayload | null>(null);
   const [mcqSelections, setMcqSelections] = useState<Record<string, { selected: string; result: "" | "correct" | "incorrect" }>>({});
   const endRef = useRef<HTMLDivElement | null>(null);
   const [sessionId, setSessionId] = useState<string>("");
-  const [sessions, setSessions] = useState<Array<{ id: string; title: string; createdAt: number; updatedAt: number }>>([]);
 
   // localStorage persistence
   useEffect(() => {
     (async () => {
       // Load sessions list
       try {
-        let listSessions = await idbListSessions();
-        setSessions(listSessions);
+        const listSessions = await idbListSessions();
         let sid = listSessions?.[0]?.id || "";
         const stored = typeof window !== "undefined" ? localStorage.getItem("activeSessionId") : null;
         if (stored) sid = stored;
         if (!sid) {
           const s = await idbCreateSession("New Chat");
           sid = s.id;
-          listSessions = await idbListSessions();
-          setSessions(listSessions);
         }
         setSessionId(sid);
       } catch {}
@@ -76,7 +77,11 @@ export default function Home() {
     // Persist to IndexedDB
     try {
       if (sessionId) {
-        void idbSaveMessages(sessionId, messages as any);
+        const persistableMessages: IDBMessage[] = messages.map((msg) => ({
+          ...msg,
+          activities: msg.activities?.map((activity) => ({ ...activity })) as Array<Record<string, unknown>> | undefined,
+        }));
+        void idbSaveMessages(sessionId, persistableMessages);
         if (messages.length > 0) {
           void idbUpdateSession(sessionId, { updatedAt: Date.now(), title: deriveTitle(messages) });
         }
@@ -93,6 +98,9 @@ export default function Home() {
     if (!content) return;
     const userMsg: ChatMessage = { id: `${Date.now()}-u`, role: "user", content };
     setMessages((m) => [...m, userMsg]);
+    if (shouldAutoPopulateFromInput(content)) {
+      setAutoMaterial({ text: content, trigger: Date.now() + Math.random() });
+    }
     setInput("");
     try {
       const res = await fetch("/api/study", {
@@ -110,7 +118,7 @@ export default function Home() {
       };
       setMessages((m) => [...m, assistantMsg]);
       toast.success("Assistant responded");
-    } catch (e) {
+    } catch {
       toast.error("Failed to send message");
     }
   }
@@ -132,7 +140,7 @@ export default function Home() {
       };
       setMessages((m) => [...m, assistantMsg]);
       toast.success("Generated MCQs");
-    } catch (e) {
+    } catch {
       toast.error("Failed to generate MCQs");
     }
   }
@@ -151,8 +159,6 @@ export default function Home() {
                   setSessionId(s.id);
                   setMessages([]);
                   setMcqSelections({});
-                  const list = await idbListSessions();
-                  setSessions(list);
                   localStorage.setItem("activeSessionId", s.id);
                 }}
               >
@@ -205,6 +211,7 @@ export default function Home() {
         // Activities section: render latest assistant MCQs below the chat
       }
       <ActivitiesPanel messages={messages} mcqSelections={mcqSelections} setMcqSelections={setMcqSelections} />
+      <ActiveRecallSection autoMaterial={autoMaterial} />
     </div>
   );
 }
@@ -285,7 +292,7 @@ function ActivitiesPanel({
                 )}
               </div>
               {res === "correct" && (
-                <div className="text-sm font-medium text-green-600">Nice! That's correct.</div>
+                <div className="text-sm font-medium text-green-600">Nice! That&apos;s correct.</div>
               )}
               {res === "incorrect" && (
                 <div className="text-sm font-medium text-red-600">Not quite. Try again or view the explanation.</div>
@@ -303,4 +310,13 @@ function deriveTitle(messages: { role: string; content: string }[]): string {
   if (!firstUser || !firstUser.content) return "New Chat";
   const text = firstUser.content.trim().replace(/\s+/g, " ");
   return text.length > 48 ? text.slice(0, 45) + "…" : text;
+}
+
+function shouldAutoPopulateFromInput(text: string): boolean {
+  const normalized = text.trim();
+  if (normalized.length < 80) return false;
+  const wordCount = normalized.split(/\s+/).filter(Boolean).length;
+  if (wordCount >= 30) return true;
+  const newlineCount = (normalized.match(/\n/g) ?? []).length;
+  return newlineCount > 0;
 }

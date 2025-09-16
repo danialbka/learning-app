@@ -4,7 +4,7 @@ export type IDBMessage = {
 	id: string;
 	role: "user" | "assistant";
 	content: string;
-	activities?: any[];
+	activities?: Array<Record<string, unknown>>;
 	sessionId?: string;
 };
 
